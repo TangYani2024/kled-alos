@@ -1,84 +1,86 @@
-# AI Agent 端到端移植与跨环境适配手册
+# AI Agent End-to-End Porting & Cross-Environment Adaptation Guide
 
-本文档专为 AI 编程助手（Claude Code / Antigravity CLI / Codex / Cursor 等）编写，旨在帮助你**先探测用户当前设备的精确硬件与宿主系统环境，再对仓库中的修补脚本做出针对性调整，安全高效地跑完从下载原镜像到真机点亮的全流程**。
+> **English** | **[简体中文](AI_GUIDE_zh.md)**
+
+This guide is written specifically for AI coding assistants (Claude Code, Antigravity CLI, Codex, Cursor, etc.). Your job is to **inspect the user's exact hardware and host Linux environment first, adapt the repository's patching scripts to match their specific machine, and safely guide them from downloading the official recovery image to booting on real hardware**.
 
 ---
 
-## 1. 第一步：永远先采集用户真实环境（不要盲跑默认脚本）
+## 1. Step Zero: Always Audit the User's Real Hardware & Host First
 
-在运行任何脚本之前，请先用只读命令采集目标机器与宿主构建环境信息（注意不要把磁盘序列号、UUID、MAC 等隐私写入仓库或公开日志）：
+Never blindly run the default Kled rev7 scripts on an unknown machine. Run read-only probes first (never commit serial numbers, UUIDs, or MAC addresses):
 
 ```bash
-# 1. DMI / 机型与 BIOS 版本
+# 1. Exact DMI identity & UEFI firmware version
 for f in sys_vendor product_name product_family product_version board_name bios_vendor bios_version; do
   printf "%-18s: %s\n" "$f" "$(cat /sys/class/dmi/id/$f 2>/dev/null || echo N/A)"
 done
 
-# 2. CPU 型号与指令集（重点看是否支持 avx2 / gfni / avx_vnni / sha_ni / vaes / avx512）
+# 2. CPU model & ISA flags (check avx2 / gfni / avx_vnni / sha_ni / vaes / avx512f)
 grep -m1 'model name' /proc/cpuinfo
 grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' | grep -E '^(avx2|gfni|avx_vnni|sha_ni|vaes|vpclmulqdq|avx512f)$' | sort -u
 
-# 3. PCI 外设（重点看 00:02.0 核显、Wi-Fi、Audio/cAVS、NVMe）
+# 3. PCI devices (focus on 00:02.0 GPU, Wi-Fi, Audio/cAVS, NVMe)
 lspci -nn | grep -iE 'VGA|3D|Display|Network|Audio|Multimedia|NVMe|I2C'
 
-# 4. 音频编解码器与触控设备 ACPI ID
+# 4. Audio codecs & input devices via ACPI IDs
 ls /sys/bus/acpi/devices/ 2>/dev/null | grep -iE '10EC|RT56|MX98|MAX9|DA72|CS42|ELAN|SYNA|ATML|GOOG'
 
-# 5. 内屏分辨率与背光 sysfs 路径
+# 5. Internal display resolution & backlight sysfs path
 cat /sys/class/drm/card*-eDP-*/modes 2>/dev/null | head -n 3
 ls -d /sys/devices/pci0000:00/*/drm/card*/card*-eDP-*/intel_backlight 2>/dev/null || true
 
-# 6. 宿主机发行版、工具链与固件目录
+# 6. Host Linux distro & firmware directory
 cat /etc/os-release | grep -E '^(ID|PRETTY_NAME)='
 ls -d /usr/lib/firmware /lib/firmware 2>/dev/null
 ```
 
 ---
 
-## 2. 按硬件差异定制脚本的精准对照表
+## 2. Hardware-Difference Adaptation Matrix
 
-| 差异维度 | 默认（Google Kled rev7） | 如果用户设备不同，应修改的位置 |
+| Dimension | Default (Google Kled rev7) | What to Modify if User's Machine Differs |
 | :--- | :--- | :--- |
-| **CPU 指令集** | Comet Lake-U (`-march=x86-64-v3`) | 最低要求支持 AVX2 (Haswell+)。通过 `TARGET_MARCH=x86-64-v3` 编译 BoringSSL/Mesa/工具；`patches/kernel/vex-emulate.patch` 负责兜底少量剩余的新指令。 |
-| **核显驱动** | Intel Gen9.5 (`8086:9b41` -> `i915` + Mesa `iris`) | `01_build_kernel.sh` 中核显模块 (`DRM_I915` / `DRM_AMDGPU`) 与 `07_build_mesa_iris.sh` 的 `-Dgallium-drivers=`（如 Intel 用 `iris`，AMD 用 `radeonsi`，老 Intel Gen8 用 `crocus`）；同时在 `04_prepare_firmware.sh` 提取匹配 GPU 的未压缩固件。 |
-| **Wi-Fi / 蓝牙** | Intel AX201 CNVi (`iwlwifi-QuZ-a0-hr-b0-*` + `ibt-19-0-4.*`) | 查看用户 `dmesg | grep -iE 'iwlwifi|Bluetooth: hci|Direct firmware'` 确定实际加载的固件文件名，修改 `04_prepare_firmware.sh`。注意保留 `iommu.passthrough=1` 可避免多款 Intel Wi-Fi 在 Android 内核下触发 IOMMU unmap 崩溃。 |
-| **声卡与拓扑** | `sof-cml.ri` + `sof-cml-rt5682-max98357a.tplg` | 检查用户 Linux 下 `aplay -l`、`cat /proc/asound/cards` 与 `dmesg | grep -i sof`：不同 Hatch 子机型可能用 `da7219` / `cs42l42` / `max98373` / `rt1011`。同步更新 `04_prepare_firmware.sh` 的 `.tplg` 文件和 `06_build_audio_pack.sh` 的 PCM 编号及 `mixer_paths.xml`。 |
-| **屏幕 DPI 与背光** | `2256x1504` -> `KLED_LCD_DENSITY=200`；背光 `card1-eDP-1` | 1080p 笔记本建议 `KLED_LCD_DENSITY=160`（直接传环境变量给 `08_build_uefi_disk.sh`）。检查真机 `card0` 还是 `card1` 对应 eDP 背光，必要时在 `08_build_uefi_disk.sh` 的 `vendor_sepolicy.cil` 同步补一条 `card0-eDP-1` `genfscon`。 |
-| **底包版本变化** | `lapis-user / 16833189` (`CL3B.260622.286.R2`, API 37) | 如更换更新版本的 recovery 镜像：`01_build_kernel.sh` 会自动从 `boot_a/kernel` 解析新 GKI build ID；但 `02_build_boringssl.sh` 的 `BORINGSSL_REV` 需与新镜像 `libcrypto.so` 导出符号匹配（脚本自带 100% 符号门禁，缺符号会自动拦下并输出缺失列表）。 |
-| **磁盘与分区布局** | `deploy_install_nvme_free.sh` 全参数化 | **严禁硬编码或猜测扇区**。先用 `sudo parted <disk> unit s print free` 查出连续未分配空闲区，再通过 `--disk --start-sector --end-sector --first-part-num` 显式传入。 |
+| **CPU ISA** | Comet Lake-U (`-march=x86-64-v3`) | Minimum CPU floor is AVX2 (Haswell+). Keep `TARGET_MARCH=x86-64-v3` for BoringSSL/Mesa/helpers; `patches/kernel/vex-emulate.patch` emulates remaining unsupported userland instructions. |
+| **GPU Driver** | Intel Gen9.5 (`8086:9b41` -> `i915` + Mesa `iris`) | Adjust kernel module config in `01_build_kernel.sh` (`DRM_I915` / `DRM_AMDGPU`), `-Dgallium-drivers=` in `07_build_mesa_iris.sh` (`iris` for Gen9+, `crocus` for Gen8, `radeonsi` for AMD), and uncompressed GPU firmware in `04_prepare_firmware.sh`. |
+| **Wi-Fi / Bluetooth** | Intel AX201 CNVi (`iwlwifi-QuZ-a0-hr-b0-*` + `ibt-19-0-4.*`) | Inspect the user's `dmesg | grep -iE 'iwlwifi|Bluetooth: hci|Direct firmware'` to identify exact firmware files and update `04_prepare_firmware.sh`. Keep `iommu.passthrough=1` to avoid Intel Wi-Fi IOMMU unmap storms on Android GKI. |
+| **Audio Topology** | `sof-cml.ri` + `sof-cml-rt5682-max98357a.tplg` | Check `aplay -l`, `/proc/asound/cards`, and `dmesg | grep -i sof` on the host Linux. Other Hatch SKUs may use `da7219`, `cs42l42`, `max98373`, or `rt1011`. Update `.tplg` extraction in `04_prepare_firmware.sh` and PCM indices / `mixer_paths.xml` in `06_build_audio_pack.sh`. |
+| **Display DPI & Backlight** | `2256×1504` -> `KLED_LCD_DENSITY=200`; `card1-eDP-1` | For 1080p laptops pass `KLED_LCD_DENSITY=160` to `08_build_uefi_disk.sh`. Check whether the internal panel enumerates as `card0-eDP-1` or `card1-eDP-1` and adjust the `genfscon` line in `08_build_uefi_disk.sh` accordingly. |
+| **Newer Recovery Builds** | `lapis-user / 16833189` (`CL3B.260622.286.R2`, API 37) | `01_build_kernel.sh` auto-detects the GKI build ID from `boot_a/kernel`. If `02_build_boringssl.sh` fails its 100% symbol ABI gate on a newer recovery build, update `BORINGSSL_REV` to match the newer build's `libcrypto.so` exports. |
+| **Disk Layout** | Parameterized `deploy_install_nvme_free.sh` | **Never guess or hardcode sectors.** Run `sudo parted <disk> unit s print free` first, verify no overlap, and pass `--disk`, `--start-sector`, `--end-sector`, and `--first-part-num` explicitly. |
 
 ---
 
-## 3. 跨 Linux 发行版依赖提示
+## 3. Cross-Distro Host Package Guide
 
-- **Arch Linux**：
+- **Arch Linux**:
   `base-devel git curl unzip pigz zstd lz4 xz cpio python cmake ninja go jdk-openjdk pkgconf openssl llvm clang libclc spirv-llvm-translator erofs-utils gptfdisk dosfstools e2fsprogs attr grub linux-firmware qemu-full edk2-ovmf`
-- **Ubuntu 24.04+ / Debian**：
-  - 安装 `llvm-dev libclang-dev libclc-dev libllvmspirvlib-dev clang ninja-build pkg-config python3-venv erofs-utils gdisk dosfstools e2fsprogs attr grub-efi-amd64-bin grub-common qemu-system-x86 ovmf linux-firmware golang-go openjdk-21-jdk-headless cmake pigz zstd lz4 cpio`；
-  - Ubuntu 自带的 `secilc` (3.5) 过旧无法编译 Android 17 策略，`00_download_and_unpack.sh` 已内置源码静态编译 `secilc 3.11`，无需手动处理；
-  - 若 `erofs-utils` 低于 1.7 导致 `fsck.erofs --xattrs` 不可用，请从上游源码编译最新版 `erofs-utils`。
-- **Fedora**：
+- **Ubuntu 24.04+ / Debian**:
+  - Install `llvm-dev libclang-dev libclc-dev libllvmspirvlib-dev clang ninja-build pkg-config python3-venv erofs-utils gdisk dosfstools e2fsprogs attr grub-efi-amd64-bin grub-common qemu-system-x86 ovmf linux-firmware golang-go openjdk-21-jdk-headless cmake pigz zstd lz4 cpio`.
+  - Ubuntu's distro `secilc` (3.5) is too old for Android 17 CIL; `00_download_and_unpack.sh` automatically builds static `secilc 3.11`.
+  - If distro `erofs-utils` lacks `fsck.erofs --xattrs`, build current `erofs-utils` from upstream source.
+- **Fedora**:
   `gcc gcc-c++ clang llvm-devel libclc spirv-llvm-translator-devel meson ninja-build pkgconf-pkg-config python3 cmake golang java-latest-openjdk-devel erofs-utils gdisk dosfstools e2fsprogs attr grub2-efi-x64-modules grub2-tools-extra linux-firmware qemu-system-x86 edk2-ovmf pigz zstd lz4 cpio`
 
 ---
 
-## 4. 关键工程排雷备忘（已踩过并内置解决）
+## 4. Eight Battle-Tested Pitfalls Already Solved in This Pipeline
 
-在定制或排错时，请牢记以下 8 条实测结论，避免重复踩坑：
+Keep these verified findings in mind when adapting or debugging:
 
-1. **不要删除 `vpd-executor` 服务本身**：
-   `system_server` 中的 `DesktopRepairModeService` 会永久 `waitForService(IVpdExecutor)` 直到触发 watchdog 重启。正确做法是保留 `vpd-executor` 空壳，但**物理删除 `/vendor/bin/vpd`**（`08_build_uefi_disk.sh` 已强制断言 `/vendor/bin/vpd` 不存在）。
-2. **Android 17 GKI 内核未开启 `CONFIG_FW_LOADER_COMPRESS`**：
-   直接拷贝 Arch/Fedora 的 `.zst` 或 `.xz` 固件进 `/vendor/firmware/` 会全部加载失败，必须解压为原始未压缩文件（`04_prepare_firmware.sh` 已自动解压）。
-3. **AX201 Wi-Fi 必须带 `iommu.passthrough=1`**：
-   否则 `iwlmvm` 在该 GKI 内核下极易触发 IOMMU unmap 崩溃风暴。
-4. **不要用宿主机 `gcc -static` 编译放进 Android 的工具**：
-   现代发行版的静态 glibc（如 `strlen`/`strchr`）可能隐含 AVX-512 指令，在无 AVX-512 的 10 代酷睿上直接触发 `SIGILL`。所有放入 Android 的 C 工具（`crossystem-stub`、`kled-mixer`）均已改用 **NDK `-march=x86-64-v3`** 编译。
-5. **写入 `super` 到物理分区时必须按精确字节偏移**：
-   `super` 起始扇区可能不是 4 MiB 整倍数，使用 `dd bs=4M skip=...` 会向下取整导致 `Logical partition metadata has invalid geometry magic signature`。`deploy_install_nvme_free.sh` 已改用 `iflag=skip_bytes,count_bytes`。
-6. **QEMU 测试必须将 GPU 固定在 `PCI 00:02.0` (`addr=0x2`)**：
-   原厂 SELinux `genfscon` 写死了 `/devices/pci0000:00/0000:00:02.0/drm/...` 为 `sysfs_gpu`，变动槽位会导致 GPU 权限被拒。
-7. **修改 `init_boot_a` 注入 SukiSU 时切勿以普通用户解包再打包**：
-   普通用户 `cpio -idmu` 会丢失 `dev/null` 等字符设备节点。`09_build_sukisu_initrd.sh` 采用纯 Python 字节流无损解析/重写 `newc` cpio。
-8. **SELinux 扩展属性铁律**：
-   `unpacked/` 仅供非 root 审计查阅；任何重新打包进 EROFS 的文件变更都必须在 `sudo ./scripts/08_build_uefi_disk.sh` 中对 `raw/*.img` 以 `fsck.erofs --xattrs --preserve` 解包、原地覆写内容（不破坏原 xattr 或显式 `setfattr`），并必须通过离线 `secilc 3.11` 编译门禁。
+1. **Do NOT remove the `vpd-executor` service itself**:
+   `DesktopRepairModeService` inside `system_server` blocks indefinitely on `waitForService(IVpdExecutor)` and triggers a watchdog bootloop. Keep the empty `vpd-executor` service while **physically deleting `/vendor/bin/vpd`** (enforced by an assertion in `08_build_uefi_disk.sh`).
+2. **Android 17 GKI disables `CONFIG_FW_LOADER_COMPRESS`**:
+   Copying `.zst` or `.xz` firmware directly from Arch/Fedora into `/vendor/firmware/` will silently fail to load. Always decompress to raw files (`04_prepare_firmware.sh` handles `.zst`, `.xz`, and raw automatically).
+3. **`iommu.passthrough=1` is essential for Intel AX201 Wi-Fi**:
+   Without it, `iwlmvm` frequently triggers IOMMU unmap storms/crashes on this GKI kernel.
+4. **Never use host `gcc -static` for Android target helpers**:
+   Modern distro static `glibc` may emit AVX-512 instructions inside string routines, causing `SIGILL` on 10th-gen Intel CPUs. Both `crossystem-stub` and `kled-mixer` are compiled with **Android NDK `-march=x86-64-v3`**.
+5. **Write `super` using exact byte offsets**:
+   The `super` partition inside `out/kled-alos-uefi.img` may not align to 4 MiB boundaries; `dd bs=4M skip=...` truncates the offset and breaks LP geometry magic (`gDla`). Always use `iflag=skip_bytes,count_bytes` (implemented in `deploy_install_nvme_free.sh`).
+6. **Pin QEMU's `virtio-vga-gl` to `PCI 00:02.0` (`addr=0x2`)**:
+   Stock SELinux `genfscon` labels `/devices/pci0000:00/0000:00:02.0/drm/...` as `sysfs_gpu`. Moving the GPU slot breaks GPU SELinux access.
+7. **Do not extract/repack `init_boot_a` as non-root when injecting SukiSU**:
+   Non-root `cpio -idmu` drops character device nodes like `/dev/null`. `09_build_sukisu_initrd.sh` rewrites the `newc` cpio stream losslessly in pure Python.
+8. **SELinux xattr preservation rule**:
+   `unpacked/` is strictly a non-root inspection view. Every EROFS partition rebuilt in `08_build_uefi_disk.sh` must be unpacked from `raw/*.img` as root with `fsck.erofs --xattrs --preserve`, patched in-place or explicitly labeled with `setfattr -h -n security.selinux`, and validated by `secilc 3.11` before assembling the disk image.
