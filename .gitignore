@@ -1,0 +1,21 @@
+# Official images, extracted partitions, build caches and outputs (never commit)
+images/
+raw/
+unpacked/
+dl/
+build/
+out/
+kernel/
+tools/
+*.img
+*.bin
+*.zip
+*.tar.gz
+*.tar.xz
+*.apk
+*.ko
+*.jks
+*.log
+__pycache__/
+*.pyc
+.DS_Store
