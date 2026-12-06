@@ -70,6 +70,7 @@ The table below documents the **exact hardware SKU and host environment** verifi
 
 - **Verified working**: MrChromebox UEFI boot, 100% kABI-compatible GKI 6.18.21 kernel loading all stock `vendor_dlkm` modules, **SELinux Enforcing** (verified offline with `secilc 3.11`), `fscrypt`-encrypted `userdata`, Intel UHD 2K desktop with Mesa `iris` 3D acceleration, Elan touchpad, AX201 Wi-Fi 6, battery reporting, static RRO bypassing the 121 MB mandatory SetupWizard OTA, USB live boot & internal NVMe multi-boot, and optional SukiSU Nova v3.0.0 LKM root.
 - **Known caveats / limitations**:
+  - **Internal audio, camera, and built-in on-device AI (Google AICore / Gemini Nano)** are currently broken or unavailable (Panther Lake NPU / AICore components are stripped, and internal audio/camera were not prioritized for my use case).
   - Hardware security (Trusty / StrongBox / GSC) is replaced by stock AOSP software `KeyMint` and software `Gatekeeper` (no hardware-backed Play Integrity).
   - Android 17 Desktop uses **HSUM (Headless System User Mode)** — the interactive desktop user is `User 10` (`/data/user/10/`), so legacy apps that hardcode `/data/data/` (`User 0`) may refuse to run.
   - On-device system OTA is disabled; to update, fetch a newer clean recovery image and re-run the pipeline.
