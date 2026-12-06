@@ -107,7 +107,8 @@ AI 专属的深度跨机型/跨发行版适配与排雷文档见：[`docs/AI_GUI
     ├── lib/
     │   ├── common.sh                      # 100% 相对仓库根目录的路径解析（零绝对路径）
     │   ├── lp_super.py                    # 极简透明的 Android super (liblp) 稀疏重建工具
-    │   └── mk_boot_bundle.py              # 可选最小 UEFI 串口启动原型脚本
+    │   ├── mk_boot_bundle.py              # 可选最小 UEFI 串口启动原型脚本
+    │   └── ota_helper.py                  # 零依赖 Google Checkin OTA 查询、CrAU 解析与 Range 抽工具
     ├── 00_download_and_unpack.sh          # 下载/解包官方 Lapis Recovery + 切 raw/unpacked + 编 secilc
     ├── 01_build_kernel.sh                 # 同构重编 GKI 6.18.21 内核 + 4503 符号 kABI 0 差异校验
     ├── 02_build_boringssl.sh              # 下载 NDK r28c + 编 -march=x86-64-v3 FIPS BoringSSL + crossystem-stub
@@ -118,10 +119,12 @@ AI 专属的深度跨机型/跨发行版适配与排雷文档见：[`docs/AI_GUI
     ├── 07_build_mesa_iris.sh              # 自包含交叉编译 Mesa 26.2.4 (Intel iris + QEMU virgl + softpipe)
     ├── 08_build_uefi_disk.sh              # [需 sudo] 汇总封盘 + secilc Enforcing 门禁 -> out/kled-alos-uefi.img
     ├── 09_build_sukisu_initrd.sh          # [可选] 注入 SukiSU Nova v3.0.0 LKM 内核级 Root
+    ├── 10_ota_update_raw.sh               # [可选] 宿主机离线拉取官方 delta/full OTA 对 raw/ 打补丁并体检
     ├── test_qemu_disk.sh                  # QEMU + OVMF UEFI + KVM + VirGL 3D 验证
     ├── deploy_flash_usb.sh                # [需 sudo] 独立 U 盘安全写入（三重防误刷）
     ├── deploy_install_nvme_free.sh        # [需 sudo] 通用内置磁盘未分配空闲区安装（全参数化）
-    └── deploy_enable_nvme_sukisu.sh       # [需 sudo][可选] 为内置 NVMe 独立引导分区启用 SukiSU Nova Root
+    ├── deploy_enable_nvme_sukisu.sh       # [需 sudo][可选] 为内置 NVMe 独立引导分区启用 SukiSU Nova Root
+    └── deploy_upgrade_nvme_keepdata.sh    # [需 sudo][可选] 内置磁盘 100% 保数据原地无损热升级（不动 metadata/userdata）
 ```
 
 ---
@@ -209,12 +212,50 @@ sudo ./scripts/08_build_uefi_disk.sh
    sudo ./scripts/deploy_enable_nvme_sukisu.sh --efi-part /dev/nvme0n1pX
    ```
 
+### 后续系统升级（宿主机离线增量 OTA + 100% 保数据原地热升级）
+
+由于我们主动删除了系统内置的 `update_engine` 以保护主板固件与 EROFS 定制补丁，后续 Google 发布月度增量/全量 OTA（例如 `CL3B.260622.286.R2 -> CL3B.260622.301.R2`，安全补丁 `2026-12-01`）时，可在 Linux 宿主机上**离线完成增量打补丁与原地无损保数据升级**（完全保留 `metadata` 加密密钥与 `userdata` 中的全部应用、登录态与设置）：
+
+```bash
+# 1. 向 Google Checkin 查询最新官方 delta/full OTA，自动下载并调用 AOSP ota_extractor 对纯净 raw/ 打补丁 + 体检
+#    产出 raw-ota/<BUILD_ID>/ 与 unpacked-ota/<BUILD_ID>/（若同属 6.18.21-android17-5 KMI 且 0 CRC 冲突可免重编内核）
+./scripts/10_ota_update_raw.sh
+
+# 2. 为新版本生成防强制更新 RRO（将 <BUILD_ID> 替换为实际版本号，例如 CL3B.260622.301.R2）
+UNPACKED_DIR=unpacked-ota/<BUILD_ID> OUT_DIR_SETUP=build/setup-no-ota-<BUILD_ID> \
+  ./scripts/05_build_setup_no_ota.sh
+
+# 3. 打包新版完整 UEFI 磁盘镜像（自动隔离缓存，必须通过离线 secilc 3.11 Enforcing 门禁）
+#    注意：若免重编复用原 KMI 内核，必须加 SYSTEM_DLKM_IMG=raw/system_dlkm_a.img 以配对原内核 X.509 GKI 签名，
+#    否则 ptp.ko / iwlmvm.ko (Wi-Fi) 与 btbcm.ko (蓝牙) 会因受保护符号验签失败而无法加载！
+sudo RAW_DIR=raw-ota/<BUILD_ID> UNPACKED_DIR=unpacked-ota/<BUILD_ID> \
+  SYSTEM_DLKM_IMG=raw/system_dlkm_a.img \
+  PATCHED_DIR=build/erofs-patched-<BUILD_ID> \
+  NOOTA_APK=build/setup-no-ota-<BUILD_ID>/KledSetupNoOta.apk \
+  OUT_IMG=out/kled-alos-uefi-<BUILD_ID>.img \
+  ./scripts/08_build_uefi_disk.sh --clean
+
+# 4. （可选 Root）同步生成新版 SukiSU Nova initrd
+RAW_DIR=raw-ota/<BUILD_ID> ./scripts/09_build_sukisu_initrd.sh \
+  "$(sudo blkid -s PARTUUID -o value /dev/nvme0n1p<N>)" \
+  build/sukisu/initrd-ksu-<BUILD_ID>.img internal
+
+# 5. 先用 QEMU (-snapshot) 回归验收新镜像，再执行内置磁盘 100% 保数据原地升级（严禁触碰 metadata 与 userdata！）
+sudo ./scripts/deploy_upgrade_nvme_keepdata.sh \
+  --disk /dev/nvme0n1 \
+  --first-part-num <KLED-EFI_分区号> \
+  --img out/kled-alos-uefi-<BUILD_ID>.img \
+  --initrd-ksu build/sukisu/initrd-ksu-<BUILD_ID>.img   # 未用 Root 可省略本行
+```
+
+> **升级重要注意事项**：请勿在 Root 下的 `/data/adb/service.d/` 或 `/data/adb/post-fs-data.d/` 保留修改系统/硬件的开机启动脚本（例如 `mount --bind` 覆盖旧版 `/vendor` 配置或强行重启 HAL 服务），跨版本升级后极易导致一屏结束黑屏卡死。如需持久化系统定制，请直接改入 `scripts/08_build_uefi_disk.sh` 打包进只读分区并通过 `secilc` 校验。
+
 ---
 
 ## 致谢与免责声明
 
 - **致谢**：
-  - [Project Churro (`alesimula/project-churro`)](https://github.com/alesimula/project-churro)：内核 `#UD` 指令模拟补丁（`vex-emulate.patch`）、固件帧缓冲交接补丁与多项 Android 17 Desktop 移植原理参考。
+  - [Project Churro (`alesimula/project-churro`)](https://github.com/alesimula/project-churro) 与 `google-ota-prober`：内核 `#UD` 指令模拟补丁（`vex-emulate.patch`）、固件帧缓冲交接补丁、Google Checkin OTA 协议与多项 Android 17 Desktop 移植原理参考。
   - [MrChromebox](https://mrchromebox.tech/)：为 Chromebook 提供出色的开源 UEFI Full ROM 固件。
   - Google AOSP / GKI、Mesa 3D、Sound Open Firmware (`sof-bin`)、SELinux Userspace、BoringSSL 与 SukiSU Nova 上游社区。
 - **免责声明**：刷写磁盘分区、修改引导菜单与在非官方硬件上运行系统存在数据丢失与变砖风险。请务必提前备份重要数据，先在 QEMU 与独立 U 盘中验证，并在充分理解每一步操作（或由 AI 结合你的真实硬件核查）后再部署到主力设备。

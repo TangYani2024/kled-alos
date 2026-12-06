@@ -111,7 +111,8 @@ Because MrChromebox UEFI Chromebooks expose writable SPI Flash and share storage
     ├── lib/
     │   ├── common.sh                      # 100% REPO_ROOT-relative paths (zero hardcoded paths)
     │   ├── lp_super.py                    # Transparent Android super (liblp) sparse builder
-    │   └── mk_boot_bundle.py              # Optional minimal UEFI serial boot helper
+    │   ├── mk_boot_bundle.py              # Optional minimal UEFI serial boot helper
+    │   └── ota_helper.py                  # Zero-dep Google Checkin OTA query, CrAU parser & HTTP Range extractor
     ├── 00_download_and_unpack.sh          # Download/unpack Lapis recovery + slice raw/unpacked + build secilc 3.11
     ├── 01_build_kernel.sh                 # Rebuild kABI-identical GKI 6.18.21 kernel (0/4503 CRC gate)
     ├── 02_build_boringssl.sh              # Fetch NDK r28c + build -march=x86-64-v3 FIPS BoringSSL & crossystem-stub
@@ -122,10 +123,12 @@ Because MrChromebox UEFI Chromebooks expose writable SPI Flash and share storage
     ├── 07_build_mesa_iris.sh              # Self-contained cross-build of Mesa 26.2.4 (iris + virgl + softpipe)
     ├── 08_build_uefi_disk.sh              # [sudo] Repack EROFS w/ SELinux xattrs + secilc gate -> out/kled-alos-uefi.img
     ├── 09_build_sukisu_initrd.sh          # [Optional] Losslessly inject SukiSU Nova v3.0.0 LKM root into initrd-ksu.img
+    ├── 10_ota_update_raw.sh               # [Optional] Fetch official delta/full OTA on host, patch raw/ & run ABI checks
     ├── test_qemu_disk.sh                  # QEMU + OVMF UEFI + KVM + VirGL 3D verification
     ├── deploy_flash_usb.sh                # [sudo] Safety-guarded USB flasher
     ├── deploy_install_nvme_free.sh        # [sudo] Parameterized internal free-space multi-boot installer
-    └── deploy_enable_nvme_sukisu.sh       # [sudo][Optional] Add SukiSU Nova GRUB entry alongside stock entry
+    ├── deploy_enable_nvme_sukisu.sh       # [sudo][Optional] Add SukiSU Nova GRUB entry alongside stock entry
+    └── deploy_upgrade_nvme_keepdata.sh    # [sudo][Optional] Lossless keep-data internal upgrade (preserves metadata/userdata)
 ```
 
 ---
@@ -213,12 +216,51 @@ sudo ./scripts/08_build_uefi_disk.sh
    sudo ./scripts/deploy_enable_nvme_sukisu.sh --efi-part /dev/nvme0n1pX
    ```
 
+### Future OS Updates (Offline Host Delta OTA + Lossless Keep-Data Upgrade)
+
+Because in-OS `update_engine` is intentionally removed to protect motherboard firmware and custom EROFS patches, you can apply Google's monthly delta/full OTAs (e.g. `CL3B.260622.286.R2 -> CL3B.260622.301.R2`, security patch `2026-12-01`) **offline on your Linux host** and upgrade your internal NVMe install **without losing any apps, logins, or user data** (`metadata` fscrypt keys and `userdata` are never touched):
+
+```bash
+# 1. Query Google Checkin for the latest delta/full OTA, download & apply to clean raw/ via AOSP ota_extractor,
+#    and run full kernel KMI/CRC, BoringSSL/bionic ABI, and firmware-safety checks:
+./scripts/10_ota_update_raw.sh
+
+# 2. Rebuild the static SetupWizard RRO for the new build (replace <BUILD_ID>, e.g. CL3B.260622.301.R2):
+UNPACKED_DIR=unpacked-ota/<BUILD_ID> OUT_DIR_SETUP=build/setup-no-ota-<BUILD_ID> \
+  ./scripts/05_build_setup_no_ota.sh
+
+# 3. Assemble the updated UEFI disk image (isolated EROFS cache, enforced by offline secilc 3.11 gate):
+#    IMPORTANT: When reusing the existing same-KMI kernel without rebuilding it, you MUST set
+#    SYSTEM_DLKM_IMG=raw/system_dlkm_a.img so GKI protected-symbol signatures match (otherwise ptp.ko /
+#    iwlmvm.ko Wi-Fi and btbcm.ko Bluetooth fail with "Cannot use protected symbol").
+sudo RAW_DIR=raw-ota/<BUILD_ID> UNPACKED_DIR=unpacked-ota/<BUILD_ID> \
+  SYSTEM_DLKM_IMG=raw/system_dlkm_a.img \
+  PATCHED_DIR=build/erofs-patched-<BUILD_ID> \
+  NOOTA_APK=build/setup-no-ota-<BUILD_ID>/KledSetupNoOta.apk \
+  OUT_IMG=out/kled-alos-uefi-<BUILD_ID>.img \
+  ./scripts/08_build_uefi_disk.sh --clean
+
+# 4. (Optional Root) Rebuild the SukiSU Nova initrd for the new build:
+RAW_DIR=raw-ota/<BUILD_ID> ./scripts/09_build_sukisu_initrd.sh \
+  "$(sudo blkid -s PARTUUID -o value /dev/nvme0n1p<N>)" \
+  build/sukisu/initrd-ksu-<BUILD_ID>.img internal
+
+# 5. Verify in QEMU (-snapshot) first, then run the keep-data in-place upgrade (never touches metadata/userdata!):
+sudo ./scripts/deploy_upgrade_nvme_keepdata.sh \
+  --disk /dev/nvme0n1 \
+  --first-part-num <KLED_EFI_PART_NUM> \
+  --img out/kled-alos-uefi-<BUILD_ID>.img \
+  --initrd-ksu build/sukisu/initrd-ksu-<BUILD_ID>.img   # omit if unrooted
+```
+
+> **Important Upgrade Note**: Do **not** place system/hardware-modifying boot scripts in Root's `/data/adb/service.d/` or `/data/adb/post-fs-data.d/` (such as bind-mounting old `/vendor` configs or restarting HALs). After an OTA upgrade, stale boot scripts frequently cause a black screen with only a mouse cursor. For persistent OS customization, integrate changes into `scripts/08_build_uefi_disk.sh` (packed into read-only EROFS and validated by offline `secilc`).
+
 ---
 
 ## Acknowledgments & Disclaimer
 
 - **Acknowledgments**:
-  - **[Project Churro (`alesimula/project-churro`)](https://github.com/alesimula/project-churro)** for the in-kernel `#UD` instruction emulator (`vex-emulate.patch`), firmware framebuffer handoff patches, and foundational Android 17 Desktop porting insights.
+  - **[Project Churro (`alesimula/project-churro`)](https://github.com/alesimula/project-churro)** & `google-ota-prober` for the in-kernel `#UD` instruction emulator (`vex-emulate.patch`), firmware framebuffer handoff patches, Google Checkin OTA protocol references, and foundational Android 17 Desktop porting insights.
   - **[MrChromebox](https://mrchromebox.tech/)** for the open-source UEFI Full ROM firmware making Chromebooks true general-purpose laptops.
   - Google AOSP / GKI, Mesa 3D, Sound Open Firmware (`sof-bin`), SELinux Userspace, BoringSSL, and SukiSU Nova communities.
 - **Disclaimer**: Partitioning disks, modifying bootloaders, and running unofficial OS builds carry inherent risks of data loss or bricking. Always back up your data, validate in QEMU and on an independent USB drive first, and understand (or have your AI verify) every change before deploying to a daily-driver machine.

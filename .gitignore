@@ -1,7 +1,9 @@
 # Official images, extracted partitions, build caches and outputs (never commit)
 /images/
 /raw/
+/raw-ota/
 /unpacked/
+/unpacked-ota/
 /dl/
 /build/
 /out/

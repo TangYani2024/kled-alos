@@ -20,17 +20,18 @@ source "$SCRIPT_DIR/lib/common.sh"
 
 need_cmd fsck.erofs mkfs.erofs dump.erofs getfattr setfattr depmod sgdisk mkfs.fat mkfs.ext4 grub-mkstandalone cpio lz4 python3
 
-M2_OUT="$KERNEL_DIR/out-kled"
-BSSL_OUT="$BUILD_DIR/boringssl/out"
+M2_OUT="${M2_OUT:-$KERNEL_DIR/out-kled}"
+SYSTEM_DLKM_IMG="${SYSTEM_DLKM_IMG:-$RAW_DIR/system_dlkm_a.img}"
+BSSL_OUT="${BSSL_OUT:-$BUILD_DIR/boringssl/out}"
 EMU_OUT="$BUILD_DIR/emu-assets"
 MESA_ROOT="$BUILD_DIR/mesa/install"
 MESA_LIB="$MESA_ROOT/usr/local/lib64"
 FW_DIR="$BUILD_DIR/kled-firmware"
 AUDIO_PACK="$BUILD_DIR/audio-pack"
-NOOTA_APK="$BUILD_DIR/setup-no-ota/KledSetupNoOta.apk"
+NOOTA_APK="${NOOTA_APK:-$BUILD_DIR/setup-no-ota/KledSetupNoOta.apk}"
 STUB="$TOOLS_DIR/crossystem-stub"
 SECILC="$TOOLS_DIR/secilc"
-PATCHED="$BUILD_DIR/erofs-patched"
+PATCHED="${PATCHED_DIR:-$BUILD_DIR/erofs-patched}"
 LCD_DENSITY="${KLED_LCD_DENSITY:-200}"
 ESP_PARTUUID="${ESP_PARTUUID:-4b4c4544-0001-4a4c-8f01-000000000001}"
 
@@ -485,9 +486,10 @@ SDLKM="$WORK/system_dlkm_a"
 if [ "$REBUILD_ALL" = "0" ] && [ -s "$PATCHED/vendor_dlkm_a.img" ]; then
   log "[5/7] 复用已构建的 vendor_dlkm_a.img ($(du -h "$PATCHED/vendor_dlkm_a.img" | cut -f1))"
 else
-  log "[5/7] 解包并改造 vendor_dlkm_a..."
+  log "[5/7] 解包并改造 vendor_dlkm_a (配对 system_dlkm_a=$(basename "$(dirname "$SYSTEM_DLKM_IMG")")/system_dlkm_a.img)..."
   unpack_erofs vendor_dlkm_a "$VDLKM"
-  unpack_erofs system_dlkm_a "$SDLKM"
+  rm -rf "$SDLKM"
+  fsck.erofs --extract="$SDLKM" --xattrs --preserve "$SYSTEM_DLKM_IMG" >/dev/null
 
   MODS="$VDLKM/lib/modules"
   c=$(grep -vE '^blocklist snd_hda_intel$' "$MODS/modules.blocklist" || true); printf '%s\n' "$c" > "$MODS/modules.blocklist"
@@ -549,16 +551,15 @@ log "  SELinux 策略校验通过 ($(( $(stat -c %s "$WORK/sepolicy.out") / 1024
 # 7. 组装标准 GPT 稀疏 UEFI 磁盘镜像 out/kled-alos-uefi.img
 # ==============================================================================
 log "[7/7] 组装真机 + QEMU 双通 GPT UEFI 磁盘镜像..."
-IMG="$OUT_DIR/kled-alos-uefi.img"
+IMG="${OUT_IMG:-$OUT_DIR/kled-alos-uefi.img}"
 
-python3 - "$REPO_ROOT" "$WORK/initrd-m6.img" "$WORK/cmdline-serial.txt" "$WORK/cmdline-gfx.txt" "$ESP_PARTUUID" <<'PY'
+python3 - "$REPO_ROOT" "$RAW_DIR" "$M2_OUT" "$WORK/initrd-m6.img" "$WORK/cmdline-serial.txt" "$WORK/cmdline-gfx.txt" "$ESP_PARTUUID" <<'PY'
 import os, re, shutil, struct, subprocess, sys, tempfile
 
-PROJ, OUT_INITRD, OUT_CMD_SER, OUT_CMD_GFX, ESP_UUID = sys.argv[1:6]
-RAW = os.path.join(PROJ, "raw")
+PROJ, RAW, M2_OUT, OUT_INITRD, OUT_CMD_SER, OUT_CMD_GFX, ESP_UUID = sys.argv[1:8]
 EMU_LIBS = os.path.join(PROJ, "build", "emu-assets", "system-libs")
-M2_MODS_ROOT = os.path.join(PROJ, "kernel", "out-kled", "modroot", "lib", "modules")
-KREL = open(os.path.join(PROJ, "kernel", "out-kled", "kernel.release")).read().strip()
+M2_MODS_ROOT = os.path.join(M2_OUT, "modroot", "lib", "modules")
+KREL = open(os.path.join(M2_OUT, "kernel.release")).read().strip()
 M2_MODS = os.path.join(M2_MODS_ROOT, KREL)
 
 DANGEROUS_KOS = {"spi-intel.ko", "spi-intel-pci.ko", "spi-nor.ko", "mtd.ko", "tpm.ko", "tpm_tis_i2c_cr50.ko"}
@@ -743,7 +744,7 @@ python3 "$SCRIPT_DIR/lib/lp_super.py" "$MOTHER_IMG" "$IMG" "$SUPER_OFF" \
   "vendor_a=$PATCHED/vendor_a.img" \
   "product_a=$PATCHED/product_a.img" \
   "system_ext_a=$PATCHED/system_ext_a.img" \
-  "system_dlkm_a=$RAW_DIR/system_dlkm_a.img" \
+  "system_dlkm_a=$SYSTEM_DLKM_IMG" \
   "vendor_dlkm_a=$PATCHED/vendor_dlkm_a.img"
 
 truncate -s $((128 * 1024 * 1024)) "$WORK/esp.fat"

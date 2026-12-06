@@ -42,15 +42,15 @@ fetch_if_missing "$KSUINIT" "$SUKISU_BASE/ksuinit-x86_64"
 fetch_if_missing "$LKM"     "$SUKISU_BASE/lkm-x86_64-android17-6.18_kernelsu.ko"
 fetch_if_missing "$APK"     "$SUKISU_BASE/SukiSU_Nova_${SUKISU_VER}_35000-x86_64-release.apk"
 
-KREL=$(cat "$KERNEL_DIR/out-kled/kernel.release")
+M2_OUT="${M2_OUT:-$KERNEL_DIR/out-kled}"
+KREL=$(cat "$M2_OUT/kernel.release")
 
-python3 - "$REPO_ROOT" "$OUT_INITRD" "$ESP_UUID" "$BOOT_SRC" "$KSUINIT" "$LKM" "$KREL" <<'PY'
+python3 - "$REPO_ROOT" "$RAW_DIR" "$M2_OUT" "$OUT_INITRD" "$ESP_UUID" "$BOOT_SRC" "$KSUINIT" "$LKM" "$KREL" <<'PY'
 import os, re, shutil, struct, subprocess, sys, tempfile
 
-PROJ, OUT_INITRD, ESP_UUID, BOOT_SRC, KSUINIT, LKM, KREL = sys.argv[1:8]
-RAW = os.path.join(PROJ, "raw")
+PROJ, RAW, M2_OUT, OUT_INITRD, ESP_UUID, BOOT_SRC, KSUINIT, LKM, KREL = sys.argv[1:10]
 EMU_LIBS = os.path.join(PROJ, "build", "emu-assets", "system-libs")
-M2_MODS = os.path.join(PROJ, "kernel", "out-kled", "modroot", "lib", "modules", KREL)
+M2_MODS = os.path.join(M2_OUT, "modroot", "lib", "modules", KREL)
 
 DANGEROUS_KOS = {"spi-intel.ko", "spi-intel-pci.ko", "spi-nor.ko", "mtd.ko", "tpm.ko", "tpm_tis_i2c_cr50.ko"}
 

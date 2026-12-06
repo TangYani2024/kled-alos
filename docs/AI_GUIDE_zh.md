@@ -84,3 +84,9 @@ ls -d /usr/lib/firmware /lib/firmware 2>/dev/null
    普通用户 `cpio -idmu` 会丢失 `dev/null` 等字符设备节点。`09_build_sukisu_initrd.sh` 采用纯 Python 字节流无损解析/重写 `newc` cpio。
 8. **SELinux 扩展属性铁律**：
    `unpacked/` 仅供非 root 审计查阅；任何重新打包进 EROFS 的文件变更都必须在 `sudo ./scripts/08_build_uefi_disk.sh` 中对 `raw/*.img` 以 `fsck.erofs --xattrs --preserve` 解包、原地覆写内容（不破坏原 xattr 或显式 `setfattr`），并必须通过离线 `secilc 3.11` 编译门禁。
+9. **离线增量 OTA 与保数据升级要点（真机实测验证）**：
+   - `10_ota_update_raw.sh` 直接在宿主机对纯净 `raw/*.img` 跑官方 delta/full 补丁，零改动只读母版。只要新旧 GKI 内核同属同一 KMI（例如 `6.18.21-android17-5`）且全部 `system_dlkm_a` / `vendor_dlkm_a` 模块符号 CRC 为 `0` 冲突，即可免重编复用已编好的内核。
+   - **GKI `system_dlkm_a` 签名配对铁律**：每次官方 GKI 构建都会随机生成新的 X.509 内核签名密钥。若免重编复用原内核，**必须在 `08_build_uefi_disk.sh` 中传入 `SYSTEM_DLKM_IMG=raw/system_dlkm_a.img`** 以配对原内核信任的签名，否则 `ptp.ko` / `btbcm.ko` 会因 `Cannot use protected symbol (err -13)` 拒载，连带导致 `iwlmvm.ko` (AX201 Wi-Fi) 与蓝牙失效！
+   - **不要使用 `/data/adb/service.d/` 或 `post-fs-data.d/` 编写修改系统/硬件的开机脚本**：跨版本 OTA 后旧版开机脚本（如 bind-mount 覆盖 `/vendor` 配置、强行重启 HAL 服务）极易导致一屏结束后黑屏只剩鼠标。需要持久化修改系统功能时，应直接改入 `08_build_uefi_disk.sh` 打包进只读 EROFS 分区并通过 `secilc 3.11` 门禁。
+   - `05_build_setup_no_ota.sh` 会将签名私钥持久化至 `build/setup-no-ota-keystore.jks`，确保跨版本保数据升级时 `org.kled.overlay.setupnoota` 签名指纹一致。
+   - `deploy_upgrade_nvme_keepdata.sh` 仅更新 `KLED-EFI`、`vbmeta_a`、`boot_a`、`init_boot_a`、`vendor_boot_a` 与 `super`，严禁触碰 `metadata`（加密密钥）与 `userdata`（全部用户应用与数据）。

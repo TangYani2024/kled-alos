@@ -11,7 +11,7 @@ source "$SCRIPT_DIR/lib/common.sh"
 
 need_cmd curl unzip keytool sha1sum
 
-OUT="$BUILD_DIR/setup-no-ota"
+OUT="${OUT_DIR_SETUP:-$BUILD_DIR/setup-no-ota}"
 BT_URL="${BUILD_TOOLS_URL:-https://dl.google.com/android/repository/build-tools_r37_linux.zip}"
 BT_SHA1="${BUILD_TOOLS_SHA1:-70954e99f4c3d9d46ee70fa32624672fe7cd6ebe}"
 BT_ZIP="$DL_DIR/build-tools_r37_linux.zip"
@@ -79,11 +79,15 @@ M
 "$B/aapt2" compile --dir "$W/res" -o "$W/res.zip"
 "$B/aapt2" link -o "$W/u.apk" -I "$FW_APK" --manifest "$W/AndroidManifest.xml" "$W/res.zip"
 "$B/zipalign" -p -f 4 "$W/u.apk" "$W/a.apk"
-keytool -genkeypair -keystore "$W/k" -storepass kledalos -alias kled -keyalg RSA -keysize 2048 \
-  -validity 365000 -dname CN=KledALOS >/dev/null 2>&1
+KEYSTORE="${OVERLAY_KEYSTORE:-$BUILD_DIR/setup-no-ota-keystore.jks}"
+if [ ! -f "$KEYSTORE" ]; then
+  keytool -genkeypair -keystore "$KEYSTORE" -storepass kledalos -alias kled -keyalg RSA -keysize 2048 \
+    -validity 365000 -dname CN=KledALOS >/dev/null 2>&1
+  chmod 0600 "$KEYSTORE"
+fi
 
 OUT_APK="$OUT/KledSetupNoOta.apk"
-"$B/apksigner" sign --ks "$W/k" --ks-pass pass:kledalos --out "$OUT_APK" "$W/a.apk"
+"$B/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:kledalos --out "$OUT_APK" "$W/a.apk"
 chmod 0644 "$OUT_APK"
 rm -f "$OUT_APK.idsig"
 log "Step 5 完成: $OUT_APK ($(du -h "$OUT_APK" | cut -f1))"
