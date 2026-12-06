@@ -70,7 +70,7 @@ AI 专属的深度跨机型/跨发行版适配与排雷文档见：[`docs/AI_GUI
 
 - **已验证通过**：MrChromebox UEFI 启动、100% kABI 同构 GKI 6.18.21 内核加载原厂全部 `vendor_dlkm`、SELinux `Enforcing`、`fscrypt` 加密 `userdata`、Intel UHD 核显 2K 屏 Mesa `iris` 3D 硬件加速、Elan 触控板、AX201 Wi-Fi 6、跳过开机 121 MB 强制 OTA 进入完整桌面、独立 U 盘与内置 NVMe 多系统共存启动、可选 SukiSU Nova v3.0.0 内核级 Root。
 - **已知特性与限制**：
-  - **内置声卡、摄像头与系统内置端侧 AI（Google AICore / Gemini Nano 等）目前存在问题或不可用**（已移除 Panther Lake NPU/AICore 依赖，且声卡与摄像头在当前日常使用中未作为重点打磨）。
+  - **内置声卡、摄像头与系统内置端侧 AI（Google AICore / Gemini Nano 等）目前存在问题或不可用**（已移除 Panther Lake NPU/AICore 依赖）。
   - 硬件安全芯片（Trusty / StrongBox / GSC）已解耦并替换为官方 AOSP 软件 `KeyMint` + 软件 `Gatekeeper`（无硬件级 Play Integrity）。
   - Android 17 Desktop 启用了 **HSUM（无头系统用户模式）**，桌面登录账户为 `User 10`（数据目录 `/data/user/10/`），依赖硬编码 `User 0` 路径的旧版应用可能不兼容。
   - 官方系统级在线 OTA 已禁用；更新底包时请下载新版 clean recovery 重新跑修补流水线。
